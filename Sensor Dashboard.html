@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sensor Dashboard</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --text: #1d2330; --muted: #6b7280;
+    --accent: #2563eb; --border: #e5e7eb; --ok: #16a34a; --warn: #d97706;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0f1115; --card: #181b22; --text: #e8eaf0; --muted: #9aa3b2;
+      --accent: #60a5fa; --border: #2a2f3a; --ok: #4ade80; --warn: #fbbf24;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f1115; --card: #181b22; --text: #e8eaf0; --muted: #9aa3b2;
+    --accent: #60a5fa; --border: #2a2f3a; --ok: #4ade80; --warn: #fbbf24;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text);
+    padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+  }
+  header {
+    display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between;
+    align-items: center; max-width: 1100px; margin: 0 auto 20px;
+  }
+  h1 { font-size: 1.4rem; margin: 0; }
+  .status { font-size: 0.85rem; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); display: inline-block; }
+  .cards {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 14px; max-width: 1100px; margin: 0 auto 20px;
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 18px; cursor: pointer; transition: border-color .15s;
+  }
+  .card.active { border-color: var(--accent); }
+  .card .label { font-size: 0.85rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .card .value { font-size: 2.2rem; font-weight: 600; margin: 6px 0 4px; font-variant-numeric: tabular-nums; }
+  .card .value span { font-size: 1rem; color: var(--muted); font-weight: 400; margin-left: 4px; }
+  .card .meta { font-size: 0.8rem; color: var(--muted); }
+  .panel {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 18px; max-width: 1100px; margin: 0 auto;
+  }
+  .panel-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+  .panel-head h2 { font-size: 1rem; margin: 0; }
+  select {
+    font: inherit; padding: 6px 10px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text);
+  }
+  .chart-wrap { position: relative; height: 320px; width: 100%; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Sensor Dashboard</h1>
+  <div class="status"><span class="dot" id="dot"></span><span id="status">Live</span> &middot; <span id="clock">--:--:--</span></div>
+</header>
+
+<section class="cards" id="cards"></section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2 id="chart-title">Temperature (last 60 readings)</h2>
+    <select id="sensor-select" aria-label="Choose sensor"></select>
+  </div>
+  <div class="chart-wrap"><canvas id="chart"></canvas></div>
+</section>
+
+<script>
+// ---------- Configuration ----------
+const REFRESH_MS = 2000;
+const MAX_POINTS = 60;
+
+// Describe each sensor. `key` must match the field name your data source returns.
+const SENSORS = [
+  { key: "temperature", name: "Temperature", unit: "°C",  decimals: 1, color: "#f97316" },
+  { key: "humidity",    name: "Humidity",    unit: "%",   decimals: 1, color: "#0ea5e9" },
+  { key: "pressure",    name: "Pressure",    unit: "hPa", decimals: 0, color: "#8b5cf6" }
+];
+
+// ---------- Data source ----------
+// Currently simulated so the dashboard works out of the box.
+// To use real sensors, replace this with a fetch to your own endpoint, e.g.:
+//   const res = await fetch("/api/sensors"); return await res.json();
+// and make sure it returns an object like { temperature: 22.4, humidity: 48.1, pressure: 1013 }.
+let t = 0;
+async function readSensors() {
+  t += 1;
+  return {
+    temperature: 23 + 3 * Math.sin(t / 12) + (Math.random() - 0.5) * 0.6,
+    humidity:    50 + 10 * Math.sin(t / 20 + 1) + (Math.random() - 0.5) * 1.5,
+    pressure:    1013 + 4 * Math.sin(t / 30) + (Math.random() - 0.5) * 0.8
+  };
+}
+
+// ---------- State ----------
+const history = {};            // key -> array of values
+const labels = [];             // shared time labels
+SENSORS.forEach(s => history[s.key] = []);
+let selected = SENSORS[0].key;
+
+// ---------- Build UI ----------
+const cardsEl = document.getElementById("cards");
+const selectEl = document.getElementById("sensor-select");
+const cardEls = {};
+
+SENSORS.forEach(s => {
+  const card = document.createElement("div");
+  card.className = "card";
+  card.dataset.key = s.key;
+
+  const label = document.createElement("div");
+  label.className = "label";
+  label.textContent = s.name;
+
+  const value = document.createElement("div");
+  value.className = "value";
+  value.textContent = "--";
+  const unit = document.createElement("span");
+  unit.textContent = s.unit;
+  value.appendChild(unit);
+
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  meta.textContent = "waiting for data";
+
+  card.append(label, value, meta);
+  card.addEventListener("click", () => selectSensor(s.key));
+  cardsEl.appendChild(card);
+  cardEls[s.key] = { card, value, valueText: value.firstChild, meta };
+
+  const opt = document.createElement("option");
+  opt.value = s.key;
+  opt.textContent = s.name;
+  selectEl.appendChild(opt);
+});
+
+selectEl.addEventListener("change", e => selectSensor(e.target.value));
+
+// ---------- Chart ----------
+const chart = new Chart(document.getElementById("chart"), {
+  type: "line",
+  data: {
+    labels,
+    datasets: [{
+      label: "",
+      data: [],
+      borderColor: SENSORS[0].color,
+      backgroundColor: SENSORS[0].color + "22",
+      borderWidth: 2,
+      pointRadius: 0,
+      tension: 0.3,
+      fill: true
+    }]
+  },
+  options: {
+    responsive: true,
+    maintainAspectRatio: false,
+    animation: false,
+    interaction: { intersect: false, mode: "index" },
+    plugins: { legend: { display: false } },
+    scales: {
+      x: { ticks: { maxTicksLimit: 8, color: "var(--muted)" }, grid: { display: false } },
+      y: { ticks: { color: "#9aa3b2" }, grid: { color: "#9aa3b233" } }
+    }
+  }
+});
+
+function selectSensor(key) {
+  selected = key;
+  selectEl.value = key;
+  const s = SENSORS.find(x => x.key === key);
+  Object.entries(cardEls).forEach(([k, el]) => el.card.classList.toggle("active", k === key));
+  document.getElementById("chart-title").textContent = `${s.name} (last ${MAX_POINTS} readings)`;
+  chart.data.datasets[0].label = s.name;
+  chart.data.datasets[0].borderColor = s.color;
+  chart.data.datasets[0].backgroundColor = s.color + "22";
+  redrawChart();
+}
+
+function redrawChart() {
+  chart.data.labels = labels;
+  chart.data.datasets[0].data = history[selected];
+  chart.update();
+}
+
+// ---------- Update loop ----------
+function fmtTime(d) {
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function stats(arr) {
+  if (!arr.length) return null;
+  let min = Infinity, max = -Infinity, sum = 0;
+  for (const v of arr) { if (v < min) min = v; if (v > max) max = v; sum += v; }
+  return { min, max, avg: sum / arr.length };
+}
+
+async function tick() {
+  try {
+    const data = await readSensors();
+    const now = new Date();
+    labels.push(fmtTime(now));
+    if (labels.length > MAX_POINTS) labels.shift();
+
+    SENSORS.forEach(s => {
+      const v = Number(data[s.key]);
+      const arr = history[s.key];
+      arr.push(v);
+      if (arr.length > MAX_POINTS) arr.shift();
+
+      const el = cardEls[s.key];
+      el.valueText.textContent = v.toFixed(s.decimals);
+      const st = stats(arr);
+      el.meta.textContent = `min ${st.min.toFixed(s.decimals)} · max ${st.max.toFixed(s.decimals)} · avg ${st.avg.toFixed(s.decimals)}`;
+    });
+
+    redrawChart();
+    setStatus(true, now);
+  } catch (err) {
+    console.error("Sensor read failed:", err);
+    setStatus(false);
+  }
+}
+
+function setStatus(ok, now) {
+  const dot = document.getElementById("dot");
+  dot.style.background = ok ? "var(--ok)" : "var(--warn)";
+  document.getElementById("status").textContent = ok ? "Live" : "Connection error";
+  if (now) document.getElementById("clock").textContent = fmtTime(now);
+}
+
+selectSensor(selected);
+tick();
+setInterval(tick, REFRESH_MS);
+</script>
+</body>
+</html>
